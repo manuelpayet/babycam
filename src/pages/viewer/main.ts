@@ -9,6 +9,7 @@ import { thresholdToDbfs } from '../../shared/detection/noise';
 import { playAlertSound, pushAlertHistory, showAlertBanner, vibrate } from '../../shared/alerts';
 import { RelayClient, relayUrlFromLocation, type PresenceCamera } from '../../shared/relay';
 import { addDiagLog, candidateAddress } from '../../shared/diag';
+import { updateVolMeter } from '../../shared/volmeter';
 
 applyTranslations();
 const langSelect = document.querySelector<HTMLSelectElement>('#lang-select');
@@ -25,6 +26,8 @@ const scanBtn = qs<HTMLButtonElement>('#scan-offer-btn');
 const qrReader = qs<HTMLDivElement>('#qr-reader');
 const viewerName = qs<HTMLInputElement>('#viewer-name');
 const alertBanner = qs<HTMLDivElement>('#alert-banner');
+const volFill = qs<HTMLElement>('#vol-fill');
+const volDbfs = qs<HTMLSpanElement>('#vol-dbfs');
 const alertHistory = qs<HTMLUListElement>('#alert-history');
 const roomInput = qs<HTMLInputElement>('#room-input');
 const joinRoomBtn = qs<HTMLButtonElement>('#join-room-btn');
@@ -140,6 +143,9 @@ function makePeer(camId: string, session: CamSession): ViewerPeer {
   };
   p.onData = (m) => {
     dataLog.push(m);
+    if (m.type === 'level') {
+      updateVolMeter(volFill, typeof m.dbfs === 'number' ? m.dbfs : -100, volDbfs);
+    }
     if (m.type === 'alert') {
       showAlertBanner(alertBanner, m.kind);
       playAlertSound();

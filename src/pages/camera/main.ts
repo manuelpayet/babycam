@@ -9,6 +9,7 @@ import { NoiseDetector } from '../../shared/detection/noise';
 import { MotionDetector } from '../../shared/detection/motion';
 import { RelayClient, newRoomCode, relayUrlFromLocation } from '../../shared/relay';
 import { addDiagLog, candidateAddress } from '../../shared/diag';
+import { updateVolMeter } from '../../shared/volmeter';
 import type { SignalMessage } from '../../shared/signaling';
 
 applyTranslations();
@@ -56,7 +57,11 @@ async function start(): Promise<void> {
   noiseDet = new NoiseDetector(stream, {
     threshold: storedNumber(NOISE_KEY, 70),
     onTrigger: (dbfs) => onAlert('noise', Math.round(dbfs)),
-    onLevel: (dbfs) => peers?.sendToAll({ type: 'level', dbfs: Math.round(dbfs) }),
+    onLevel: (dbfs) => {
+      const level = Number.isFinite(dbfs) ? Math.round(dbfs) : -100;
+      peers?.sendToAll({ type: 'level', dbfs: level });
+      updateVolMeter(volFill, level, volDbfs);
+    },
   });
   noiseDet.start();
   motionDet = new MotionDetector(preview, {
@@ -77,6 +82,7 @@ function stop(): void {
   stream?.getTracks().forEach((track) => track.stop());
   stream = null;
   preview.srcObject = null;
+  updateVolMeter(volFill, -Infinity, volDbfs);
   void wakeLock.release();
   setStatusKey('camera.status.idle');
   startBtn.disabled = false;
@@ -108,6 +114,8 @@ stopBtn.disabled = true;
 setStatusKey('camera.status.idle');
 
 const flash = qs<HTMLDivElement>('#flash');
+const volFill = qs<HTMLElement>('#vol-fill');
+const volDbfs = qs<HTMLSpanElement>('#vol-dbfs');
 const NOISE_KEY = 'babycam.noiseThreshold';
 const MOTION_KEY = 'babycam.motionSens';
 let noiseDet: NoiseDetector | null = null;
