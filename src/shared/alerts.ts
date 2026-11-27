@@ -1,4 +1,5 @@
 import { t } from './i18n';
+import { clipFileName, type AlertClip } from './recorder';
 import type { AlertKind } from './webrtc';
 
 export function playAlertSound(): void {
@@ -42,10 +43,22 @@ export function showAlertBanner(banner: HTMLElement, kind: AlertKind): void {
   }, 5000);
 }
 
-export function pushAlertHistory(list: HTMLUListElement, kind: AlertKind, ts: number): void {
+export function pushAlertHistory(list: HTMLUListElement, kind: AlertKind, ts: number): HTMLLIElement {
   const li = document.createElement('li');
   const time = new Date(ts).toLocaleTimeString();
   li.textContent = `${time} — ${alertText(kind)}`;
   list.prepend(li);
   while (list.children.length > 20) list.lastElementChild?.remove();
+  return li;
+}
+
+export function appendClipDownload(li: HTMLElement, clip: AlertClip): HTMLAnchorElement {
+  const a = document.createElement('a');
+  a.className = 'btn btn-small';
+  const secs = Math.max(1, Math.round(clip.durationMs / 1000));
+  a.textContent = t('viewer.clip.download').replace('{s}', String(secs));
+  a.download = clipFileName(clip.kind, clip.ts, clip.mimeType);
+  a.href = URL.createObjectURL(clip.blob);
+  li.append(' ', a);
+  return a;
 }

@@ -6,7 +6,8 @@ import { qs, setBuildBadge, Wizard, goView, initHashViews } from '../../shared/u
 import { registerPwa } from '../../shared/pwa';
 import { iceServersFromLocation, ViewerPeer, type DataMessage } from '../../shared/webrtc';
 import { thresholdToDbfs } from '../../shared/detection/noise';
-import { playAlertSound, pushAlertHistory, showAlertBanner, vibrate } from '../../shared/alerts';
+import { appendClipDownload, playAlertSound, pushAlertHistory, showAlertBanner, vibrate } from '../../shared/alerts';
+import { AlertClipRecorder, ClipStore, type AlertClip } from '../../shared/recorder';
 import { RelayClient, relayUrlFromLocation } from '../../shared/relay';
 import { addDiagLog, candidateAddress } from '../../shared/diag';
 
@@ -38,6 +39,22 @@ const MOTION_KEY = 'babycam.motionSens';
 noiseThreshold.value = localStorage.getItem(NOISE_KEY) ?? '70';
 motionSens.value = localStorage.getItem(MOTION_KEY) ?? '50';
 let lastDbfs: number | null = null;
+
+// Enregistrement d'extraits sur alerte (~10 s avant/après par défaut, surchargeable
+// via ?clipPre=<s>&clipPost=<s> pour les tests).
+const clipParams = new URLSearchParams(location.search);
+function clipParam(name: string, fallback: number): number {
+  const v = Number(clipParams.get(name));
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+const clipRecorder = new AlertClipRecorder({
+  preSeconds: clipParam('clipPre', 10),
+  postSeconds: clipParam('clipPost', 10),
+});
+// Limite mémoire : 5 derniers extraits conservés, lien supprimé + URL révoquée au-delà.
+const MAX_CLIPS = 5;
+const clipStore = new ClipStore(MAX_CLIPS);
+const clipLinks = new Map<AlertClip, HTMLAnchorElement>();
 
 function sendSettings(): void {
   peer?.send({
@@ -114,6 +131,7 @@ function makePeer(iceServers: RTCIceServer[]): ViewerPeer {
     remote.srcObject = s;
     remote.muted = true;
     void remote.play().catch(() => undefined);
+    clipRecorder.attach(s);
   };
   p.onData = (m) => {
     dataLog.push(m);
@@ -121,7 +139,20 @@ function makePeer(iceServers: RTCIceServer[]): ViewerPeer {
       showAlertBanner(alertBanner, m.kind);
       playAlertSound();
       vibrate();
-      pushAlertHistory(alertHistory, m.kind, m.ts);
+      const li = pushAlertHistory(alertHistory, m.kind, m.ts);
+      void clipRecorder.recordAlert(m.kind, m.ts).then((clip) => {
+        if (!clip) return;
+        const evicted = clipStore.add(clip);
+        if (evicted) {
+          const oldLink = clipLinks.get(evicted);
+          if (oldLink) {
+            URL.revokeObjectURL(oldLink.href);
+            oldLink.remove();
+            clipLinks.delete(evicted);
+          }
+        }
+        clipLinks.set(clip, appendClipDownload(li, clip));
+      });
     } else if (m.type === 'level') {
       updateNoiseMeter(m.dbfs);
     }
@@ -140,6 +171,7 @@ function makePeer(iceServers: RTCIceServer[]): ViewerPeer {
       setStatus(t('viewer.status.reconnecting'));
       requestReconnect();
     } else if (state === 'closed') {
+      clipRecorder.detach();
       setStatus(t('viewer.status.lost'));
     }
   };
@@ -249,5 +281,8 @@ if (new URLSearchParams(location.search).get('debug') === '1') {
     getDataLog: () => dataLog,
     getRemoteSdp: () => peer?.pc?.remoteDescription?.sdp ?? null,
     getLastLevel: () => lastDbfs,
+    getClips: () =>
+      clipStore.list.map((c) => ({ kind: c.kind, ts: c.ts, mimeType: c.mimeType, durationMs: c.durationMs, size: c.blob.size })),
+    getClipRecorderState: () => (clipRecorder.recording ? 'recording' : 'inactive'),
   };
 }
