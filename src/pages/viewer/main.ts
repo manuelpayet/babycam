@@ -150,6 +150,10 @@ function makePeer(camId: string, session: CamSession): ViewerPeer {
     }
   };
   p.onOpen = () => sendSettingsTo(p);
+  p.onTurnFailed = () => {
+    setStatus(t('viewer.turnFailed'));
+    addDiagLog(diagLog, 'TURN injoignable : aucun candidat relais après gathering (NAT symétrique non secouru, voir ?turn=)');
+  };
   p.onState = (state) => {
     updateTileLabel(session, state);
     if (state === 'connected') {

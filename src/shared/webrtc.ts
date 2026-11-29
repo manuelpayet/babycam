@@ -1,9 +1,45 @@
 import type { SignalMessage } from './signaling';
 
+export const DEFAULT_STUN_URL = 'stun:stun.l.google.com:19302';
+// TURN de secours pour les NAT symétriques (STUN insuffisant) : relais public OpenRelay.
+export const DEFAULT_TURN_URL = 'turn:openrelay.metered.ca:80';
+export const DEFAULT_TURN_USERNAME = 'openrelayproject';
+export const DEFAULT_TURN_CREDENTIAL = 'openrelayprojectsecret';
+
 export function iceServersFromLocation(): RTCIceServer[] {
   const params = new URLSearchParams(location.search);
+  // ?stun=0 : aucun serveur ICE (mode QR local, comportement historique).
   if (params.get('stun') === '0') return [];
-  return [{ urls: 'stun:stun.l.google.com:19302' }];
+  const servers: RTCIceServer[] = [{ urls: DEFAULT_STUN_URL }];
+  // ?turn=0 désactive le relais TURN ; ?turn=<url> remplace l'URL. Chromium exige un
+  // username + credential NON vides pour toute URL turn:/turns: (sinon
+  // InvalidAccessError à la construction du RTCPeerConnection) : on retombe donc sur
+  // les identifiants publics par défaut si ?turnuser=/?turnpass= sont absents ou vides.
+  if (params.get('turn') !== '0') {
+    const turn: RTCIceServer = { urls: params.get('turn') ?? DEFAULT_TURN_URL };
+    turn.username = params.get('turnuser') || DEFAULT_TURN_USERNAME;
+    turn.credential = params.get('turnpass') || DEFAULT_TURN_CREDENTIAL;
+    servers.push(turn);
+  }
+  return servers;
+}
+
+export function isTurnServerUrl(url: string): boolean {
+  return /^turns?:/i.test(url);
+}
+
+export function hasTurnServer(iceServers: RTCIceServer[]): boolean {
+  return iceServers.some((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some(isTurnServerUrl));
+}
+
+export function isRelayCandidate(candidate: string): boolean {
+  return /\styp\srelay(\s|$)/.test(candidate);
+}
+
+// Gathering ICE terminé sans aucun candidat relay alors qu'un serveur TURN est configuré :
+// le relais TURN est injoignable (réseau bloqué, mauvais identifiants, serveur down).
+export function turnFailedAfterGathering(iceServers: RTCIceServer[], gatheredRelay: boolean): boolean {
+  return !gatheredRelay && hasTurnServer(iceServers);
 }
 
 export type AlertKind = 'noise' | 'motion';
@@ -39,6 +75,7 @@ export interface PeerInfo {
   signalingState: string;
   localCandidates: string[];
   remoteCandidates: string[];
+  relay: boolean;
 }
 
 interface PeerEntry {
@@ -48,6 +85,8 @@ interface PeerEntry {
   localCandidates: string[];
   remoteCandidates: string[];
   pendingCandidates: RTCIceCandidateInit[];
+  relay: boolean;
+  turnReported: boolean;
 }
 
 // Appairage 100 % relais : ICE trickle (les candidats partent via onCandidate),
@@ -55,6 +94,7 @@ interface PeerEntry {
 export interface PeerManagerOptions {
   onCandidate?: (peerId: string, candidate: RTCIceCandidateInit) => void;
   onRenegotiate?: (peerId: string, msg: SignalMessage) => void;
+  onTurnFailed?: (peerId: string) => void;
 }
 
 export class CameraPeers {
@@ -79,19 +119,35 @@ export class CameraPeers {
       signalingState: p.pc.signalingState,
       localCandidates: p.localCandidates,
       remoteCandidates: p.remoteCandidates,
+      relay: p.relay,
     }));
+  }
+
+  private reportTurnFailure(id: string, entry: PeerEntry): void {
+    if (entry.turnReported || !turnFailedAfterGathering(this.iceServers, entry.relay)) return;
+    entry.turnReported = true;
+    this.opts.onTurnFailed?.(id);
   }
 
   async createOffer(): Promise<{ id: string; msg: SignalMessage }> {
     const id = crypto.randomUUID();
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-    const entry: PeerEntry = { pc, dc: null as unknown as RTCDataChannel, name: '…', localCandidates: [], remoteCandidates: [], pendingCandidates: [] };
+    const entry: PeerEntry = { pc, dc: null as unknown as RTCDataChannel, name: '…', localCandidates: [], remoteCandidates: [], pendingCandidates: [], relay: false, turnReported: false };
     pc.onicecandidate = (e) => {
       if (e.candidate) {
         const c = e.candidate.toJSON().candidate ?? '';
         if (c && !entry.localCandidates.includes(c)) entry.localCandidates.push(c);
+        if (c && isRelayCandidate(c)) entry.relay = true;
         this.opts.onCandidate?.(id, e.candidate.toJSON());
       }
+    };
+    pc.onicegatheringstatechange = () => {
+      if (pc.iceGatheringState === 'complete') this.reportTurnFailure(id, entry);
+    };
+    // Signal rapide et fiable : allocation TURN refusée/indisponible (firewall, mauvais
+    // identifiants, serveur down) — ne pas attendre la fin du gathering (timeout long).
+    pc.onicecandidateerror = (e) => {
+      if (isTurnServerUrl(e.url ?? '')) this.reportTurnFailure(id, entry);
     };
     const dc = pc.createDataChannel(CHANNEL_LABEL);
     entry.dc = dc;
@@ -172,12 +228,15 @@ export class ViewerPeer {
   readonly remoteStream = new MediaStream();
   readonly localCandidates: string[] = [];
   readonly remoteCandidates: string[] = [];
+  relay = false;
   private pendingCandidates: RTCIceCandidateInit[] = [];
+  private turnReported = false;
   onTrack?: (stream: MediaStream) => void;
   onData?: (m: DataMessage) => void;
   onState?: (state: string) => void;
   onCandidate?: (candidate: RTCIceCandidateInit) => void;
   onOpen?: () => void;
+  onTurnFailed?: () => void;
 
   send(m: DataMessage): void {
     if (this.dc?.readyState === 'open') this.dc.send(JSON.stringify(m));
@@ -188,14 +247,27 @@ export class ViewerPeer {
     private name: string,
   ) {}
 
+  private reportTurnFailure(): void {
+    if (this.turnReported || !turnFailedAfterGathering(this.iceServers, this.relay)) return;
+    this.turnReported = true;
+    this.onTurnFailed?.();
+  }
+
   async acceptOffer(msg: SignalMessage): Promise<SignalMessage> {
     this.pc = new RTCPeerConnection({ iceServers: this.iceServers });
     this.pc.onicecandidate = (e) => {
       if (e.candidate) {
         const c = e.candidate.toJSON().candidate ?? '';
         if (c && !this.localCandidates.includes(c)) this.localCandidates.push(c);
+        if (c && isRelayCandidate(c)) this.relay = true;
         this.onCandidate?.(e.candidate.toJSON());
       }
+    };
+    this.pc.onicegatheringstatechange = () => {
+      if (this.pc?.iceGatheringState === 'complete') this.reportTurnFailure();
+    };
+    this.pc.onicecandidateerror = (e) => {
+      if (isTurnServerUrl(e.url ?? '')) this.reportTurnFailure();
     };
     this.pc.ontrack = (ev) => {
       for (const track of ev.streams[0].getTracks()) this.remoteStream.addTrack(track);
