@@ -66,6 +66,7 @@ export const DICTS: Record<Lang, Record<string, string>> = {
     'viewer.wiz.scanHint': 'Scannez le QR affiché par la caméra, ou entrez le code de salon ci-dessous.',
     'viewer.wiz.waiting': 'En attente de la connexion avec la caméra…',
     'diag.title': 'Diagnostic',
+    'meter.label': 'Niveau sonore',
   },
   en: {
     'app.title': 'Babycam',
@@ -129,6 +130,7 @@ export const DICTS: Record<Lang, Record<string, string>> = {
     'viewer.wiz.scanHint': 'Scan the QR shown by the camera, or enter the room code below.',
     'viewer.wiz.waiting': 'Waiting for the camera connection…',
     'diag.title': 'Diagnostics',
+    'meter.label': 'Sound level',
   },
 };
 
