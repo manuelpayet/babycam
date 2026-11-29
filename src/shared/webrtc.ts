@@ -11,22 +11,25 @@ export function iceServersFromLocation(): RTCIceServer[] {
   // ?stun=0 : aucun serveur ICE (mode QR local, comportement historique).
   if (params.get('stun') === '0') return [];
   const servers: RTCIceServer[] = [{ urls: DEFAULT_STUN_URL }];
-  // ?turn=0 désactive le relais TURN ; ?turn=<url> le remplace (identifiants par défaut
-  // alors omis, sauf ?turnuser=/ ?turnpass= explicites).
+  // ?turn=0 désactive le relais TURN ; ?turn=<url> remplace l'URL. Chromium exige un
+  // username + credential NON vides pour toute URL turn:/turns: (sinon
+  // InvalidAccessError à la construction du RTCPeerConnection) : on retombe donc sur
+  // les identifiants publics par défaut si ?turnuser=/?turnpass= sont absents ou vides.
   if (params.get('turn') !== '0') {
-    const customUrl = params.get('turn');
-    const turn: RTCIceServer = { urls: customUrl ?? DEFAULT_TURN_URL };
-    const username = params.get('turnuser') ?? (customUrl ? undefined : DEFAULT_TURN_USERNAME);
-    const credential = params.get('turnpass') ?? (customUrl ? undefined : DEFAULT_TURN_CREDENTIAL);
-    if (username) turn.username = username;
-    if (credential) turn.credential = credential;
+    const turn: RTCIceServer = { urls: params.get('turn') ?? DEFAULT_TURN_URL };
+    turn.username = params.get('turnuser') || DEFAULT_TURN_USERNAME;
+    turn.credential = params.get('turnpass') || DEFAULT_TURN_CREDENTIAL;
     servers.push(turn);
   }
   return servers;
 }
 
+export function isTurnServerUrl(url: string): boolean {
+  return /^turns?:/i.test(url);
+}
+
 export function hasTurnServer(iceServers: RTCIceServer[]): boolean {
-  return iceServers.some((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => /^turns?:/i.test(u)));
+  return iceServers.some((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some(isTurnServerUrl));
 }
 
 export function isRelayCandidate(candidate: string): boolean {
@@ -141,6 +144,11 @@ export class CameraPeers {
     pc.onicegatheringstatechange = () => {
       if (pc.iceGatheringState === 'complete') this.reportTurnFailure(id, entry);
     };
+    // Signal rapide et fiable : allocation TURN refusée/indisponible (firewall, mauvais
+    // identifiants, serveur down) — ne pas attendre la fin du gathering (timeout long).
+    pc.onicecandidateerror = (e) => {
+      if (isTurnServerUrl(e.url ?? '')) this.reportTurnFailure(id, entry);
+    };
     const dc = pc.createDataChannel(CHANNEL_LABEL);
     entry.dc = dc;
     this.peers.set(id, entry);
@@ -239,6 +247,12 @@ export class ViewerPeer {
     private name: string,
   ) {}
 
+  private reportTurnFailure(): void {
+    if (this.turnReported || !turnFailedAfterGathering(this.iceServers, this.relay)) return;
+    this.turnReported = true;
+    this.onTurnFailed?.();
+  }
+
   async acceptOffer(msg: SignalMessage): Promise<SignalMessage> {
     this.pc = new RTCPeerConnection({ iceServers: this.iceServers });
     this.pc.onicecandidate = (e) => {
@@ -250,10 +264,10 @@ export class ViewerPeer {
       }
     };
     this.pc.onicegatheringstatechange = () => {
-      if (this.pc?.iceGatheringState === 'complete' && !this.turnReported && turnFailedAfterGathering(this.iceServers, this.relay)) {
-        this.turnReported = true;
-        this.onTurnFailed?.();
-      }
+      if (this.pc?.iceGatheringState === 'complete') this.reportTurnFailure();
+    };
+    this.pc.onicecandidateerror = (e) => {
+      if (isTurnServerUrl(e.url ?? '')) this.reportTurnFailure();
     };
     this.pc.ontrack = (ev) => {
       for (const track of ev.streams[0].getTracks()) this.remoteStream.addTrack(track);

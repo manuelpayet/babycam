@@ -7,6 +7,7 @@ import {
   hasTurnServer,
   iceServersFromLocation,
   isRelayCandidate,
+  isTurnServerUrl,
   turnFailedAfterGathering,
 } from './webrtc';
 
@@ -39,11 +40,18 @@ describe('iceServersFromLocation', () => {
     expect(iceServersFromLocation()).toEqual([]);
   });
 
-  it('?turn=<url> : TURN personnalisé, sans les identifiants par défaut', () => {
+  it('?turn=<url> : TURN personnalisé, identifiants par défaut conservés (Chromium exige username+credential non vides)', () => {
     vi.stubGlobal('location', { search: `?turn=${encodeURIComponent('turn:turn.example.com:3478')}` });
     const servers = iceServersFromLocation();
     expect(servers).toHaveLength(2);
-    expect(servers[1]).toEqual({ urls: 'turn:turn.example.com:3478' });
+    expect(servers[1]).toEqual({ urls: 'turn:turn.example.com:3478', username: DEFAULT_TURN_USERNAME, credential: DEFAULT_TURN_CREDENTIAL });
+  });
+
+  it('?turnuser=&turnpass= vides : retombe sur les identifiants par défaut (non vides)', () => {
+    vi.stubGlobal('location', { search: `?turn=${encodeURIComponent('turn:turn.example.com:3478')}&turnuser=&turnpass=` });
+    const servers = iceServersFromLocation();
+    expect(servers[1].username).toBe(DEFAULT_TURN_USERNAME);
+    expect(servers[1].credential).toBe(DEFAULT_TURN_CREDENTIAL);
   });
 
   it('?turn=<url>&turnuser=…&turnpass=… : identifiants TURN personnalisés', () => {
@@ -67,6 +75,15 @@ describe('hasTurnServer', () => {
     expect(hasTurnServer([{ urls: 'turn:openrelay.metered.ca:80' }])).toBe(true);
     expect(hasTurnServer([{ urls: 'turns:turn.example.com:443' }])).toBe(true);
     expect(hasTurnServer([{ urls: ['stun:x:3478', 'turn:x:3478'] }])).toBe(true);
+  });
+});
+
+describe('isTurnServerUrl', () => {
+  it('reconnaît turn: et turns:, pas stun:', () => {
+    expect(isTurnServerUrl('turn:openrelay.metered.ca:80')).toBe(true);
+    expect(isTurnServerUrl('turns:turn.example.com:443')).toBe(true);
+    expect(isTurnServerUrl('stun:stun.l.google.com:19302')).toBe(false);
+    expect(isTurnServerUrl('')).toBe(false);
   });
 });
 

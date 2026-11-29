@@ -257,6 +257,6 @@ Chaque incrément est petit, testé (unitaires vitest, plus E2E Playwright quand
 
 - Nom de l'app : « Babycam » ; icônes : placeholder à remplacer.
 - Nom affiché pour chaque viewer : saisi par le viewer à la connexion (champ libre).
-- STUN : `stun:stun.l.google.com:19302` ; TURN de secours : `turn:openrelay.metered.ca:80` (OpenRelay, identifiants publics embarqués ; `?turn=`/`?turnuser=`/`?turnpass=` pour un relais perso, `?turn=0` pour désactiver). Si aucun candidat `relay` n'est collecté, un message clair signale que le TURN est injoignable.
+- STUN : `stun:stun.l.google.com:19302` ; TURN de secours : `turn:openrelay.metered.ca:80` (OpenRelay, identifiants publics embarqués ; `?turn=`/`?turnuser=`/`?turnpass=` pour un relais perso — sans identifiants explicites, ceux par défaut sont conservés car Chromium exige username+credential non vides — `?turn=0` pour désactiver). Si aucun candidat `relay` n'est collecté (fin du gathering ou `icecandidateerror` sur l'URL TURN), un message clair signale que le TURN est injoignable.
 - Push notifications : reportées en v2+ et hors périmètre « 100 % statique ».
 - Relais v2 : URL du Worker Cloudflare à déployer (`relay/`) et décision sur le chiffrement E2E de la signalisation (clé dérivée du code de salon).
